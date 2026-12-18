@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # The PR event itself is untrusted: the title, head repo and base SHA all
+  # come from the event, and are passed only through environment variables.
+  validate:
+    name: Validate PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate PR title, base and version fields
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/release/validate-pr.mjs
+
+  build:
+    name: Node ${{ matrix.node }} on ${{ matrix.os }}
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    steps:
+      # PR-controlled code is checked out read-only with no credentials, in a
+      # job that has no write permissions and no secrets.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:package
+      - run: npm run test:release
+
+  # Single stable check name for the branch ruleset. Any failed, cancelled,
+  # skipped or otherwise anomalous upstream result blocks this job.
+  required:
+    name: CI / Required
+    if: always()
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every upstream job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ',') }}
+        run: |
+          case ",$RESULTS," in
+            *,failure,|*,cancelled,|*,skipped,|*,timed_out,|*,action_required,|*,startup_failure,|*,stale,)
+              echo "::error::Required jobs did not all pass: $RESULTS"
+              exit 1 ;;
+          esac
+          echo "All required jobs succeeded: $RESULTS"

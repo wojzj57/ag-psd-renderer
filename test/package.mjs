@@ -1,10 +1,10 @@
 // Exercise the tarball outside this checkout, including its public declaration files.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { loadImage, createCanvas } from 'canvas';
 
@@ -16,12 +16,32 @@ const peer = lock.packages['node_modules/ag-psd'];
 const types = lock.packages['node_modules/@types/node'];
 const dir = await mkdtemp(join(tmpdir(), 'ag-psd-renderer-consumer-'));
 const env = { ...process.env, NODE_PATH: '' };
+// npm pack --json is the source of truth for tarball contents; for a given
+// .tgz, `npm pack --dry-run` cannot help, so list via tar instead.
+function npmPackFiles(file) {
+	// `tar` on Windows/Git Bash treats "C:/..." as a remote tape; feed it stdin.
+	const bytes = require('node:fs').readFileSync(file);
+	const listing = execFileSync('tar', ['-tzf', '-'], { input: bytes, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+	return listing.split('\n').filter(Boolean).map(path => ({ path: path.replace(/^package\//, '') }))
+		.filter(entry => !entry.path.endsWith('/'));
+}
 for (const key of ['PHOTOCRAFT_CLI', 'PHOTOCRAFT_WASM_LITE', 'PHOTOCRAFT_WASM_WEB']) {
 	if (env[key]) env[key] = resolve(env[key]);
 }
 
 try {
-	const [pack] = JSON.parse(execFileSync(process.execPath, [npm, 'pack', '--json', '--silent', '--pack-destination', dir], { encoding: 'utf8' }));
+	// `--tgz <file>` verifies an already-packed tarball (used by publish.yml);
+	// the default path packs the current checkout and keeps the original entry.
+	const tgzIndex = process.argv.indexOf('--tgz');
+	const tgz = tgzIndex === -1 ? null : resolve(process.argv[tgzIndex + 1]);
+	let pack;
+	if (tgz) {
+		const info = await stat(tgz);
+		assert.ok(info.isFile(), `Missing tarball ${tgz}`);
+		pack = { filename: basename(tgz), size: info.size, files: npmPackFiles(tgz) };
+	} else {
+		[pack] = JSON.parse(execFileSync(process.execPath, [npm, 'pack', '--json', '--silent', '--pack-destination', dir], { encoding: 'utf8' }));
+	}
 	const paths = pack.files.map(file => file.path);
 	// Catch stale build artifacts after renames as well as missing declarations.
 	const expected = ['LICENSE', 'NOTICE.md', 'README.md', 'README.zh-CN.md', 'assets/quick-start.png', 'package.json'];
@@ -34,7 +54,7 @@ try {
 	const run = (...args) => execFileSync(process.execPath, args, { cwd: dir, env, stdio: 'inherit' });
 	await writeFile(join(dir, 'package.json'), '{"private":true}');
 	run(npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline',
-		'./' + pack.filename, 'ag-psd@' + peer.version, '@types/node@' + types.version);
+		tgz ?? './' + pack.filename, 'ag-psd@' + peer.version, '@types/node@' + types.version);
 	const installed = JSON.parse(await readFile(join(dir, 'package-lock.json'), 'utf8')).packages;
 	assert.equal(installed['node_modules/ag-psd'].integrity, peer.integrity);
 	assert.equal(installed['node_modules/canvas'], undefined);

@@ -1,0 +1,111 @@
+name: Publish
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Publishing is serial and must never be cancelled by a later push.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    name: Detect release commit
+    if: "startsWith(github.event.head_commit.message, 'chore(release): v')"
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the release commit shape
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: node scripts/release/detect-release.mjs
+
+  prepare:
+    name: Tag, build and pack
+    needs: detect
+    if: ${{ needs.detect.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org/
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:package
+      - run: npm run test:release
+      - name: Create the version tag
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.detect.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: node scripts/release/create-tag.mjs
+      - name: Pack exactly once
+        run: |
+          mkdir -p "${RUNNER_TEMP}/artifacts"
+          npm pack --pack-destination "${RUNNER_TEMP}/artifacts"
+          node scripts/release/verify-artifacts.mjs "${RUNNER_TEMP}/artifacts"
+      - name: Verify the packed tarball end-to-end
+        env:
+          TGZ: ${{ runner.temp }}/artifacts/ag-psd-renderer-${{ needs.detect.outputs.version }}.tgz
+        run: npm run test:package -- --tgz "$TGZ"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.detect.outputs.tag }}
+          path: ${{ runner.temp }}/artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish to npm and GitHub Release
+    needs: [detect, prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org/
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.detect.outputs.tag }}
+          path: ${{ runner.temp }}/artifacts
+      - name: Publish the tested tarball
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          ARTIFACT_DIR: ${{ runner.temp }}/artifacts
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release/publish.mjs
