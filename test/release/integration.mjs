@@ -49,7 +49,7 @@ check('PR validation never interpolates user-controlled strings into shell', () 
 		assert.ok(/^\s*PR_TITLE:/.test(line ?? ''), `PR title used outside an env var: ${line}`);
 	}
 	assert.ok(ci.includes('persist-credentials: false'));
-	assert.ok(ci.includes('permissions:\n  contents: read'));
+	assert.ok(/permissions:\s*\n\s*contents: read/.test(ci));
 });
 
 check('Release PR is the only auto-merge path', () => {
