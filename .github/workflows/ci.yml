@@ -34,7 +34,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node scripts/release/validate-pr.mjs
+        run: node scripts/trusted/release/validate-pr.mjs
 
   build:
     name: Node ${{ matrix.node }} on ${{ matrix.os }}

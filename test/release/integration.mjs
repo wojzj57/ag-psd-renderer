@@ -113,4 +113,17 @@ await check('Release scripts have no extra runtime dependencies', async () => {
 	}
 });
 
+
+// The validation job checks out the base SHA, so it must run the trusted copy.
+await check('PR validation uses base-SHA trusted scripts', async () => {
+	assert.ok(ci.includes('ref: ${{ github.event.pull_request.base.sha }}'));
+	assert.ok(ci.includes('node scripts/trusted/release/validate-pr.mjs'));
+	const trusted = await readdir(join(root, 'scripts/trusted/release'));
+	const implemented = await readdir(join(root, 'scripts/release'));
+	assert.deepEqual(trusted.sort(), implemented.sort());
+	for (const file of trusted) {
+		assert.equal(await read(`scripts/trusted/release/${file}`), await read(`scripts/release/${file}`),
+			`trusted copy of ${file} diverged`);
+	}
+});
 console.log(`${checks} integration checks passed`);
