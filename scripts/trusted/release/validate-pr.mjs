@@ -34,7 +34,9 @@ if (pr.base.sha !== env.PR_BASE_SHA) {
 }
 if (!parseTitle(pr.title)) fail(`PR title is not a Conventional Commit: ${pr.title}`);
 if (pr.title !== pr.title.trim()) fail('PR title must not have surrounding whitespace');
-if (pr.title !== env.PR_TITLE) fail('PR_TITLE does not match the current PR title');
+// On pull_request events the event title must match the API's current title.
+// workflow_dispatch has no event payload, so it authorizes by PR number only.
+if (env.PR_TITLE && pr.title !== env.PR_TITLE) fail('PR_TITLE does not match the current PR title');
 
 const files = await github.paginate(`pulls/${number}/files`);
 const paths = files.map(f => f.filename).sort();
