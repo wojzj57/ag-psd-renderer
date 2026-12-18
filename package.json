@@ -33,6 +33,7 @@
   "files": [
     "dist/**/*.js",
     "dist/**/*.d.ts",
+    "assets/**/*.png",
     "NOTICE.md"
   ],
   "scripts": {

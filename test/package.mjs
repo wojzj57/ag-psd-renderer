@@ -24,7 +24,7 @@ try {
 	const [pack] = JSON.parse(execFileSync(process.execPath, [npm, 'pack', '--json', '--silent', '--pack-destination', dir], { encoding: 'utf8' }));
 	const paths = pack.files.map(file => file.path);
 	// Catch stale build artifacts after renames as well as missing declarations.
-	const expected = ['LICENSE', 'NOTICE.md', 'README.md', 'package.json'];
+	const expected = ['LICENSE', 'NOTICE.md', 'README.md', 'README.zh-CN.md', 'assets/quick-start.png', 'package.json'];
 	for (const file of await readdir('src', { recursive: true })) {
 		if (!file.endsWith('.ts')) continue;
 		const base = 'dist/' + file.replaceAll('\\', '/').slice(0, -3);
