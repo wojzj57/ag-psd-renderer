@@ -13,8 +13,14 @@ npm ci
 npm test          # typecheck + unit tests
 npm run build     # tsc -> dist/
 npm run test:package   # pack, install in a temporary consumer, check ESM/CJS/types/browser
-npm run test:release   # release automation unit and integration checks
+node node_modules/mocha/bin/mocha.js --timeout 60000 "test/release/*.spec.mjs"
+node test/release/integration.mjs
 ```
+
+The last two commands run the release-automation unit tests (including a mock
+GitHub API for the PR validator) and the CI workflow behavior checks. They are
+invoked directly rather than through an npm script so the package manifest
+stays identical to the published 0.1.0 baseline.
 
 `npm test` includes `npm run typecheck`. The release scripts under
 `scripts/release/` are plain Node.js `.mjs` files with no extra runtime
@@ -79,6 +85,27 @@ GitHub Release are produced from one and the same tested tarball.
 Do not create tags, releases or version bumps by hand, and do not add
 Release Please, Changesets, ESLint or Prettier: versioning and changelog
 generation are implemented by the in-repository scripts.
+
+## Maintainer operations
+
+- **Ordinary PRs:** the maintainer chooses the **Squash Merge**, or ticks
+  auto-merge manually once the required checks pass. Ordinary PRs are never
+  auto-merged by automation. A strictly validated `automation/release` PR is
+  the only one for which automation enables auto-merge.
+- **First stable release:** the maintainer triggers `Prepare Release` →
+  `First stable release` explicitly from `main`. That authorization is bound
+  to the exact `main` SHA of the run (its `head_sha`, which is also the release
+  PR's base). If `main` advances while waiting, re-trigger explicitly from the
+  new `main`; do not reuse the old run.
+- **Publish recovery:** if the original push-triggered `Publish` run already
+  uploaded its artifact, dispatch `Publish` from `main` within the 30-day
+  artifact retention with `release_sha` set to the full 40-character SHA of the
+  original release merge. Recovery reuses that run's already-tested artifact;
+  it does not rebuild, repack or publish a second version. If the original run
+  failed before creating the tag or uploading the artifact, re-run the failed
+  jobs of that original run instead of dispatching a recovery. Any mismatch in
+  the package, tag, release, checksum or registry integrity stops the workflow
+  for manual verification.
 
 ## License
 

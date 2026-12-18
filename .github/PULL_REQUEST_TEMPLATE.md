@@ -12,7 +12,8 @@
 - [ ] `npm test` (includes typecheck)
 - [ ] `npm run build`
 - [ ] `npm run test:package`
-- [ ] `npm run test:release`
+- [ ] `node node_modules/mocha/bin/mocha.js --timeout 60000 "test/release/*.spec.mjs"`
+- [ ] `node test/release/integration.mjs`
 - [ ] External PhotoCraft CLI / WASM Lite / WASM Web / Chromium checks, if this
       change affects rendering (state which were run and which were skipped)
 

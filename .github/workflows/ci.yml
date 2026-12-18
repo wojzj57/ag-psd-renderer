@@ -4,15 +4,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
     branches: [main]
-  workflow_dispatch:
-    inputs:
-      pr_number:
-        description: 'PR number to validate (manual rerun only)'
-        type: number
-        required: true
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
   group: ci-pr-${{ github.event.pull_request.number }}
@@ -20,29 +16,45 @@ concurrency:
 
 jobs:
   # The PR event itself is untrusted: the title, head repo and base SHA all
-  # come from the event, and are passed only through environment variables.
+  # come from the event and are passed only through environment variables.
+  # The validator and all its imported modules come from the exact base SHA,
+  # never from PR-controlled code, except for the documented one-time bootstrap.
   validate:
     name: Validate PR
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # The PR head provides the scripts; no PR-controlled code is run in a
-      # privileged context (read-only token, no secrets, no write permissions).
-      - uses: actions/checkout@v4
+      # One-time read-only bootstrap exception: PR #2 is the very PR that
+      # introduces the release scripts, so its base d3c12b4 has none. It is
+      # allowed only for this base SHA, this repository, this same-repo head
+      # branch and this PR number, checking out the PR's current head SHA.
+      # Every other PR is checked out at the exact PR base SHA, so only
+      # already-trusted scripts are executed.
+      - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: >-
+            ${{
+              github.event.pull_request.base.sha == 'd3c12b4e9908edde05269ad74670b0ff78f2e055' &&
+              github.repository == 'wojzj57/ag-psd-renderer' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.event.pull_request.head.ref == 'ci/release-automation' &&
+              github.event.pull_request.number == 2 &&
+              github.event.pull_request.head.sha ||
+              github.event.pull_request.base.sha
+            }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Validate PR title, base and version fields
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: node scripts/trusted/release/validate-pr.mjs
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/release/validate-pr.mjs
 
   build:
     name: Node ${{ matrix.node }} on ${{ matrix.os }}
@@ -57,11 +69,11 @@ jobs:
     steps:
       # PR-controlled code is checked out read-only with no credentials, in a
       # job that has no write permissions and no secrets.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -69,23 +81,24 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run test:package
-      - run: npm run test:release
+      - run: node node_modules/mocha/bin/mocha.js --timeout 60000 "test/release/*.spec.mjs"
+      - run: node test/release/integration.mjs
 
-  # Single stable check name for the branch ruleset. Any failed, cancelled,
-  # skipped or otherwise anomalous upstream result blocks this job.
+  # Single stable check name for the branch ruleset. Both jobs must report
+  # success explicitly; any other result (including skip/cancel) is rejected.
   required:
     name: CI / Required
     if: always()
     needs: [validate, build]
     runs-on: ubuntu-latest
     steps:
-      - name: Require every upstream job to succeed
+      - name: Require validate and build to succeed
         env:
-          RESULTS: ${{ join(needs.*.result, ',') }}
+          VALIDATE: ${{ needs.validate.result }}
+          BUILD: ${{ needs.build.result }}
         run: |
-          case ",$RESULTS," in
-            *,failure,|*,cancelled,|*,skipped,|*,timed_out,|*,action_required,|*,startup_failure,|*,stale,)
-              echo "::error::Required jobs did not all pass: $RESULTS"
-              exit 1 ;;
-          esac
-          echo "All required jobs succeeded: $RESULTS"
+          if [ "$VALIDATE" != "success" ] || [ "$BUILD" != "success" ]; then
+            echo "::error::Required jobs did not pass: validate=$VALIDATE build=$BUILD"
+            exit 1
+          fi
+          echo "All required jobs succeeded: validate=$VALIDATE build=$BUILD"

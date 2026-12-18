@@ -1,103 +1,218 @@
 #!/usr/bin/env node
-// Publish an already-tested tarball and create the matching GitHub Release.
-// Idempotent: npm success only ever fills in a missing GitHub Release/assets.
+// Publish the exact tarball that the read-only build job tested, once, with
+// Trusted Publishing; then create/resume the matching GitHub Release using the
+// release commit's own CHANGELOG section as notes. No clobber, no recomputed
+// notes, no re-publication after npm success.
+//
+// Usage: publish.mjs <npm|github|restore>   (ARTIFACT_DIR, RELEASE_SHA, ...)
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { GitHub } from './github.mjs';
 import { isSemver, releaseTag } from './conventional.mjs';
-import { releaseNotes } from './changelog-lib.mjs';
-import { loadState } from './plan.mjs';
+import { MIN_NPM, changelogSectionFor, compareVersions, fileAt,
+	sha256, sha512Integrity } from './release-state.mjs';
+import { checkRegistryIntegrity, latestVersion, registryVersion, SUMS_FILE, verifyBinding } from './restore-artifact.mjs';
 
+const PKG_NAME = 'ag-psd-renderer';
+const REGISTRY = 'https://registry.npmjs.org/';
 const env = process.env;
-for (const key of ['GITHUB_REPOSITORY', 'GITHUB_TOKEN', 'GITHUB_SHA', 'ARTIFACT_DIR']) {
+const mode = process.argv[2];
+if (!['npm', 'github', 'restore'].includes(mode)) throw new Error('Usage: publish.mjs <npm|github|restore>');
+for (const key of ['GITHUB_REPOSITORY', 'GITHUB_TOKEN', 'RELEASE_SHA', 'ARTIFACT_DIR', 'VERSION', 'TAG']) {
 	if (!env[key]) throw new Error(`Missing ${key}`);
 }
 const github = new GitHub(env.GITHUB_REPOSITORY, env.GITHUB_TOKEN);
-const repo = env.GITHUB_REPOSITORY;
-const sha = env.GITHUB_SHA;
-const tag = releaseTag(JSON.parse(await readFile('package.json', 'utf8')).version);
-const version = tag.slice(1);
-assert.ok(isSemver(version), `Invalid release version ${version}`);
+const sha = env.RELEASE_SHA;
+if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('RELEASE_SHA must be a full commit SHA');
+const version = env.VERSION;
+if (!isSemver(version)) throw new Error(`Invalid release version ${version}`);
+const tag = releaseTag(version);
+if (tag !== env.TAG) throw new Error(`TAG ${env.TAG} != VERSION ${tag}`);
+const tarball = `${PKG_NAME}-${version}.tgz`;
+const expectedTarballUrl = `${REGISTRY}${PKG_NAME}/-/${tarball}`;
+const assetDir = env.ARTIFACT_DIR;
 
-// The tag must be the one created for this exact merge commit.
-const tagRef = await github.request('GET', `git/ref/tags/${tag}`);
-if (tagRef.object.type !== 'commit' || tagRef.object.sha !== sha) {
-	throw new Error(`Tag ${tag} does not point at ${sha}`);
+async function getBytes(url, { accept = 'application/octet-stream', token } = {}) {
+	const response = await fetch(url, { headers: {
+		Accept: accept,
+		'User-Agent': 'ag-psd-renderer-release',
+		...token ? { Authorization: `Bearer ${token}` } : {},
+	} });
+	if (!response.ok) throw new Error(`GET ${url} failed (${response.status})`);
+	return Buffer.from(await response.arrayBuffer());
 }
-const head = await github.request('GET', `commits/${sha}`);
-if (!/^chore\(release\): v/.test(head.commit.message.split('\n')[0])) {
-	throw new Error(`${sha} is not a release merge commit`);
-}
 
-// Exactly one tarball, with the exact expected name and SHA256SUMS entry.
-const files = (await readdir(env.ARTIFACT_DIR)).sort();
-const tarball = `ag-psd-renderer-${version}.tgz`;
-assert.deepEqual(files, ['SHA256SUMS', tarball], `Unexpected artifacts: ${files.join(', ')}`);
-const bytes = await readFile(`${env.ARTIFACT_DIR}/${tarball}`);
-const digest = createHash('sha256').update(bytes).digest('hex');
-const sums = (await readFile(`${env.ARTIFACT_DIR}/SHA256SUMS`, 'utf8')).trim();
-assert.equal(sums, `${digest}  ${tarball}`, 'SHA256SUMS does not match the tarball');
-
-const registry = 'https://registry.npmjs.org/';
-const published = await fetch(`${registry}${encodeURIComponent('ag-psd-renderer').replace('%40', '@')}/${version}`).then(async r => {
-	if (r.status === 404) return null;
-	if (!r.ok) throw new Error(`Registry lookup failed: ${r.status}`);
-	return r.json();
-});
-
-// Releases (and their assets) are the only step that may need resuming.
-const releases = await github.paginate('releases');
-const release = releases.find(r => r.tag_name === tag);
-const expectedNotes = releaseNotes({ version, date: new Date().toISOString().slice(0, 10),
-	changes: (await loadState({ github, version, baseSha: sha })).plan.changes, repo });
-
-if (published) {
-	if (published.dist?.integrity && published.version !== version) throw new Error('Registry version mismatch');
-	console.log(`${version} is already on npm; checking the GitHub Release only`);
-	const wantedIntegrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
-	const registryTarball = published.dist.tarball;
-	const remote = Buffer.from(await (await fetch(registryTarball)).arrayBuffer());
-	const remoteSha = createHash('sha256').update(remote).digest('hex');
-	if (remoteSha !== digest) throw new Error(`Registry tarball differs from ${tarball}; stop`);
-	if (published.dist.integrity !== wantedIntegrity) throw new Error('Registry integrity differs; stop');
-	console.log(`Registry integrity ${published.dist.integrity} and tarball SHA256 ${remoteSha} verified`);
-	if (!release) {
-		console.log('::warning::npm publish succeeded but the GitHub Release is missing; creating it');
-	} else {
-		const names = release.assets.map(a => a.name).sort();
-		if (names.includes(tarball) && names.includes('SHA256SUMS')) {
-			console.log(`${tag} release and assets already present; nothing to do`);
-			process.exit(0);
-		}
-		console.log('::warning::npm publish succeeded but release assets are incomplete; uploading the missing ones');
+/** The tag must be the one created for this exact merge commit. */
+async function verifyTag() {
+	const ref = await github.request('GET', `git/ref/tags/${tag}`);
+	if (ref.object?.type !== 'commit' || ref.object.sha !== sha) {
+		throw new Error(`Tag ${tag} does not point exactly at ${sha}`);
 	}
-} else {
-	// Publish with npm Trusted Publishing (OIDC). No NPM_TOKEN is stored.
-	execFileSync('npm', ['publish', `${env.ARTIFACT_DIR}/${tarball}`, '--provenance', '--access', 'public', '--registry', registry], { stdio: 'inherit' });
-	const check = await fetch(`${registry}ag-psd-renderer/${version}`);
-	if (!check.ok) throw new Error(`npm publish did not produce ${version}`);
-	const data = await check.json();
-	const wantedIntegrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
-	if (data.dist?.integrity !== wantedIntegrity) throw new Error('Published integrity differs from the tested tarball');
-	console.log(`Published ${version} with integrity ${data.dist.integrity}`);
+	const commit = await github.request('GET', `commits/${sha}`);
+	const title = String(commit.commit?.message ?? '').split('\n')[0];
+	if (!/^chore\(release\): v[\d.]+( \(#\d+\))?$/.test(title)) {
+		throw new Error(`${sha} is not a release merge commit`);
+	}
+	const paths = (commit.files ?? []).map(f => f.filename).sort();
+	const wanted = ['CHANGELOG.md', 'package-lock.json', 'package.json'];
+	if (paths.join(',') !== wanted.join(',') || paths.some(p => p.startsWith('.github/workflows/'))) {
+		throw new Error('Release commit must change exactly three files and no workflows');
+	}
 }
 
-// GitHub Tag/Release use the separate minimal-permission token (GITHUB_TOKEN).
-let target = release;
-if (!target) {
-	target = await github.request('POST', 'releases', {
-		tag_name: tag, name: releaseTag(version), target_commitish: sha,
-		body: expectedNotes, draft: false, prerelease: false,
+/** Read and verify the one tested .tgz and its SHA256SUMS. */
+async function localArtifacts() {
+	const files = (await readdir(assetDir)).sort();
+	assert.deepEqual(files, [SUMS_FILE, tarball], `Unexpected artifacts: ${files.join(', ')}`);
+	const bytes = await readFile(join(assetDir, tarball));
+	const digest = sha256(bytes);
+	const sums = `${digest}  ${tarball}\n`;
+	const actual = await readFile(join(assetDir, 'SHA256SUMS'), 'utf8');
+	assert.equal(actual.trim(), sums.trim(), 'SHA256SUMS does not match the tarball');
+	return { bytes, digest, sums };
+}
+
+async function registryState({ checkBytes = true, local } = {}) {
+	const published = await registryVersion(REGISTRY, PKG_NAME, version);
+	if (!published) return null;
+	checkRegistryIntegrity(published, local?.bytes ?? await readFile(join(assetDir, tarball)),
+		version, expectedTarballUrl);
+	if (checkBytes) {
+		const remote = await getBytes(expectedTarballUrl);
+		if (sha512Integrity(remote) !== published.dist.integrity) {
+			throw new Error('Registry tarball bytes differ from the integrity field');
+		}
+		if (sha256(remote) !== (local?.digest ?? sha256(await readFile(join(assetDir, tarball))))) {
+			throw new Error('Registry tarball differs from the tested tarball; stop');
+		}
+	}
+	return published;
+}
+
+/** GitHub REST uses the plural `releases/tags/{tag}` endpoint. */
+async function findRelease() {
+	try { return await github.request('GET', `releases/tags/${tag}`); }
+	catch (error) {
+		if (!String(error.message).includes('(404)')) throw error;
+		return null;
+	}
+}
+
+async function assetBytes(asset) { return getBytes(asset.url, { token: env.GITHUB_TOKEN }); }
+
+/** Upload one missing release asset; never overwrite an existing name. */
+async function uploadAsset(release, name, bytes) {
+	const url = release.upload_url.replace(/\{[^}]*\}$/, '') + `?name=${encodeURIComponent(name)}`;
+	const response = await fetch(url, {
+		method: 'POST',
+		headers: {
+			Accept: 'application/vnd.github+json',
+			Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+			'X-GitHub-Api-Version': '2022-11-28',
+			'Content-Type': 'application/octet-stream',
+			'User-Agent': 'ag-psd-renderer-release',
+		},
+		body: bytes,
 	});
-	console.log(`Created GitHub Release ${tag}`);
+	if (!response.ok) throw new Error(`Uploading ${name} failed (${response.status}): ${await response.text()}`);
+	return response.json();
 }
-// gh release upload works with GITHUB_TOKEN; only missing assets are added.
-const missing = [tarball, 'SHA256SUMS'].filter(n => !target.assets.some(a => a.name === n));
-if (missing.length) {
-	execFileSync('gh', ['release', 'upload', tag,
-		...missing.map(n => `${env.ARTIFACT_DIR}/${n}`), '--clobber', '--repo', repo], { stdio: 'inherit' });
-	console.log(`Uploaded ${missing.join(', ')} to ${tag}`);
+
+/** Only trusted sources bound to the build job's SHA256SUMS may restore bytes. */
+async function restore() {
+	await verifyTag();
+	const sources = [
+		['registry', () => getBytes(expectedTarballUrl)],
+		['GitHub Release', async () => {
+			const release = await findRelease();
+			const asset = release?.assets?.find(a => a.name === tarball);
+			if (!asset) throw new Error(`No ${tarball} release asset`);
+			return assetBytes(asset);
+		}],
+	];
+	const local = await verifyBinding({ dir: assetDir, tarball, fetchBytes: sources });
+	await writeFile(join(assetDir, SUMS_FILE), local.sums);
+	const published = await registryState({ checkBytes: false, local });
+	if (published) checkRegistryIntegrity(published, local.bytes, version, expectedTarballUrl);
+	console.log(`Recovered the tested ${tarball} (SHA256 ${local.digest})`);
 }
-console.log(`::notice::Release ${tag} complete at ${sha}, SHA256 ${digest}`);
+
+async function publishNpm() {
+	const current = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
+	if (compareVersions(current, MIN_NPM) < 0) {
+		throw new Error(`npm ${current} is too old; Trusted Publishing requires >= ${MIN_NPM}`);
+	}
+	await verifyTag();
+	const local = await localArtifacts();
+	const wanted = sha512Integrity(local.bytes);
+	const published = await registryState({ local });
+	if (published) {
+		if (published.dist.integrity !== wanted) throw new Error('Registry integrity differs from the tested tarball; stop');
+		console.log(`${version} is already on npm with integrity ${wanted}; not publishing again`);
+		return;
+	}
+	// Never let a recovery of an older version move npm's `latest` tag.
+	const latest = latestVersion(await registryVersion(REGISTRY, PKG_NAME, 'latest', { allowDifferentVersion: true }));
+	if (latest && compareVersions(version, latest) < 0) {
+		execFileSync('npm', ['publish', join(assetDir, tarball), '--provenance', '--access', 'public',
+			'--tag', `release-${version}`, '--registry', REGISTRY], { stdio: 'inherit' });
+	} else {
+		// OIDC Trusted Publishing: no NPM_TOKEN, no npm ci in this job.
+		execFileSync('npm', ['publish', join(assetDir, tarball), '--provenance', '--access', 'public',
+			'--registry', REGISTRY], { stdio: 'inherit' });
+	}
+	const check = await registryState({ local });
+	if (!check || check.dist.integrity !== wanted) {
+		throw new Error('Published integrity differs from the tested tarball');
+	}
+	console.log(`Published ${version} with integrity ${wanted}`);
+}
+
+async function publishGithub() {
+	await verifyTag();
+	const local = await localArtifacts();
+	const published = await registryState({ local });
+	if (!published) throw new Error(`${version} is not on npm; the OIDC job must succeed first`);
+	checkRegistryIntegrity(published, local.bytes, version, expectedTarballUrl);
+
+	// Notes come from the release commit's own CHANGELOG section only.
+	const changelog = await fileAt(github, sha, 'CHANGELOG.md');
+	const notes = changelogSectionFor(changelog, version);
+	const release = await findRelease();
+	let target = release;
+	if (!target) {
+		target = await github.request('POST', 'releases', {
+			tag_name: tag, name: tag, target_commitish: sha,
+			body: notes, draft: false, prerelease: false,
+		});
+		console.log(`Created GitHub Release ${tag} from the ${version} changelog section`);
+	} else if (String(target.body ?? '').trim().replace(/\r\n/g, '\n') !== notes) {
+		throw new Error(`GitHub Release ${tag} has empty or wrong notes; refusing to clobber`);
+	}
+
+	const wanted = [[tarball, local.bytes], [SUMS_FILE, Buffer.from(local.sums)]];
+	for (const [name, bytes] of wanted) {
+		const existing = target.assets?.find(a => a.name === name);
+		if (!existing) {
+			const created = await uploadAsset(target, name, bytes);
+			target.assets.push(created);
+			console.log(`Uploaded ${name} to ${tag}`);
+			continue;
+		}
+		const remote = await assetBytes(existing);
+		if (!remote.equals(bytes)) {
+			throw new Error(`GitHub asset ${name} already exists with different bytes; refusing to clobber`);
+		}
+		if (existing.digest && existing.digest !== `sha256:${sha256(remote)}`) {
+			throw new Error(`GitHub asset ${name} digest differs from its bytes`);
+		}
+		console.log(`GitHub asset ${name} matches the tested bytes`);
+	}
+	console.log(`::notice::Release ${tag} complete at ${sha}, SHA256 ${local.digest}`);
+}
+
+if (mode === 'restore') await restore();
+else if (mode === 'npm') await publishNpm();
+else await publishGithub();

@@ -5,6 +5,8 @@
 const TITLE = /^(?<type>[a-z]+)(?:\((?<scope>[A-Za-z0-9._/-]+)\))?(?<breaking>!)?:[ ](?<description>.+)$/;
 
 const RELEASE_TYPES = new Set(['feat', 'fix', 'perf', 'refactor', 'revert']);
+const SQUASH_SUFFIX = / \(#(0|[1-9]\d*)\)$/;
+const RELEASE_TITLE = /^chore\(release\): v((0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))$/;
 
 export function parseTitle(raw) {
 	if (typeof raw !== 'string') return null;
@@ -63,4 +65,27 @@ export function releaseTag(version) {
 
 export function releaseTitle(version) {
 	return `chore(release): ${releaseTag(version)}`;
+}
+
+/** The version of an exact release PR title; null for anything else. */
+export function releaseVersionOfTitle(title) {
+	return typeof title === 'string' ? RELEASE_TITLE.exec(title)?.[1] ?? null : null;
+}
+
+/**
+ * Recover the PR title from a squash merge subject (`PR_TITLE (#N)` default).
+ * Any ambiguity is unsafe: only the exact, expected PR number suffix is
+ * stripped, and the remainder must be a valid Conventional Commit title.
+ */
+export function prTitleFromSubject(subject, number) {
+	if (typeof subject !== 'string' || !Number.isSafeInteger(number)) return null;
+	const match = SQUASH_SUFFIX.exec(subject);
+	if (match) {
+		if (Number(match[1]) !== number) return null;
+		return parseTitle(subject.slice(0, -match[0].length))?.title ?? null;
+	}
+	// Some squash merges use the PR title verbatim with no number suffix. Never
+	// accept a stray `(#N)` anywhere else in the subject as part of the title.
+	if (/\s\(#\d+\)/.test(subject)) return null;
+	return parseTitle(subject)?.title ?? null;
 }

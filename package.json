@@ -44,8 +44,7 @@
     "test:package": "node test/package.mjs",
     "test:wasm": "node test/photocraft-web/verify.mjs",
     "test:browser": "node test/photocraft-web/browser.mjs",
-    "demo": "node test/photocraft-web/demo.mjs",
-    "test:release": "npx mocha --timeout 60000 \"test/release/*.spec.mjs\" && node test/release/integration.mjs"
+    "demo": "node test/photocraft-web/demo.mjs"
   },
   "peerDependencies": {
     "ag-psd": "^34.2.6",

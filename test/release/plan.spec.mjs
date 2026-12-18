@@ -51,9 +51,10 @@ describe('computePlan', () => {
 		assert.equal(stable.firstStable, true);
 		assert.equal(computePlan({ version: '1.0.0', tagVersion: '1.0.0', baseSha: 'base', prs: [pr(0, 'fix: a'), release(1, '1.0.0')], firstStable: true }).next, '1.0.1');
 	});
-	it('refuses a first stable release with no releasable changes', () => {
-		assert.equal(computePlan({ version: '0.9.0', tagVersion: '0.9.0', baseSha: 'base',
-			prs: [pr(0, 'docs: a'), release(1, '0.9.0')], firstStable: true }).next, null);
+	it('first stable release still reaches 1.0.0 with no releasable changes', () => {
+		const prs = [pr(0, 'docs: a'), release(1, '0.9.0')];
+		assert.equal(computePlan({ version: '0.9.0', tagVersion: '0.9.0', baseSha: 'base', prs }).next, null);
+		assert.equal(computePlan({ version: '0.9.0', tagVersion: '0.9.0', baseSha: 'base', prs, firstStable: true }).next, '1.0.0');
 	});
 	it('rejects a tag that disagrees with package.json', () => {
 		assert.throws(() => computePlan({ version: '0.1.0', tagVersion: '0.2.0', baseSha: 'base', prs: [] }), /does not match/);

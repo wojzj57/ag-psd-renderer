@@ -2,7 +2,7 @@
 // supplied by the caller; never from the ambient `gh` login.
 import assert from 'node:assert/strict';
 
-const API = 'https://api.github.com';
+const API = process.env.GITHUB_API_BASE || 'https://api.github.com';
 
 export class GitHub {
 	constructor(repo, token) {
@@ -49,7 +49,7 @@ export class GitHub {
 	}
 
 	async graphql(query, variables) {
-		const response = await fetch('https://api.github.com/graphql', {
+		const response = await fetch(process.env.GITHUB_GRAPHQL_URL ?? `${API}/graphql`, {
 			method: 'POST',
 			headers: {
 				Authorization: `Bearer ${this.token}`,
