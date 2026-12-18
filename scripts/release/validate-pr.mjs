@@ -47,10 +47,10 @@ async function blobAt(sha, path) {
 	const field = 'f' + Buffer.from(path).toString('hex');
 	const data = await github.graphql(`query($owner: String!, $name: String!, $oid: GitObjectID!) {
 		repository(owner: $owner, name: $name) { object(oid: $oid) { ... on Commit {
-			${field}: file(path: "${path}") { ... on Blob { text } }
+			${field}: file(path: "${path}") { object { ... on Blob { text } } }
 		} } }
 	}`, { owner, name, oid: sha });
-	const text = data.repository.object?.[field]?.text;
+	const text = data.repository.object?.[field]?.object?.text;
 	if (text === undefined || text === null) fail(`Cannot read ${path} at ${sha}`);
 	return text.replace(/\r\n/g, '\n');
 }
