@@ -1,0 +1,240 @@
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: 'Full 40-char SHA of the already-verified release merge on main (recovery only)'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# Publishing is serial and must never be cancelled by a later push.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+# Controlled recovery: dispatch on main with the full SHA of the original
+# release merge. The original push-triggered Publish run is located by exact
+# head_sha + path + head_branch + event, and its tested artifact is downloaded
+# across runs. Nothing is rebuilt or repacked on a recovery. If the original run
+# failed before it created the tag or uploaded its artifact, rerun that original
+# run (re-run jobs) instead of dispatching a recovery.
+jobs:
+  detect:
+    name: Detect release commit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # commits/{sha}/pulls, pulls/* and the dispatch check-runs lookups.
+      pull-requests: read
+      checks: read
+      actions: read
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+      recover: ${{ steps.check.outputs.recover }}
+      run_id: ${{ steps.check.outputs.run_id }}
+    steps:
+      # Every run checks out trusted main, never the dispatch ref or inputs.
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Verify the exact release merge SHA
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          # A controlled recovery points at a historical SHA on main. It is
+          # never interpolated into shell and never overrides GITHUB_SHA.
+          RELEASE_SHA: ${{ inputs.release_sha || github.sha }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: node scripts/release/detect-release.mjs
+
+  tag:
+    name: Create the version tag
+    needs: detect
+    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.release == 'true' && needs.detect.outputs.recover != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # create-tag.mjs re-verifies the associated PR through pulls/*.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Create the version tag at the exact merge SHA
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF: ${{ github.ref }}
+          RELEASE_SHA: ${{ needs.detect.outputs.sha }}
+          TAG: ${{ needs.detect.outputs.tag }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: node scripts/release/create-tag.mjs
+
+  build:
+    name: Build and test the release tarball
+    needs: [detect, tag]
+    # A skipped tag job (recovery) must not skip the build via default success().
+    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.release == 'true' && needs.detect.outputs.recover != 'true' && needs.tag.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Pure build: no writes, no secrets, no OIDC, no environment.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.detect.outputs.sha }}
+          persist-credentials: false
+      # Node 24 already ships npm >= 11.5.1; no registry-url token placeholder.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Verify release automation in CI
+        run: |
+          node node_modules/mocha/bin/mocha.js --timeout 60000 "test/release/*.spec.mjs"
+          node test/release/integration.mjs
+      - run: npm run build
+      # --ignore-scripts avoids a second prepack build; pack exactly once.
+      - name: Pack exactly once
+        run: |
+          mkdir -p "${RUNNER_TEMP}/artifacts"
+          npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/artifacts"
+          node scripts/release/verify-artifacts.mjs "${RUNNER_TEMP}/artifacts"
+      - name: Verify the packed tarball end-to-end
+        env:
+          TGZ: ${{ runner.temp }}/artifacts/ag-psd-renderer-${{ needs.detect.outputs.version }}.tgz
+        run: npm run test:package -- --tgz "$TGZ"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.detect.outputs.tag }}
+          path: ${{ runner.temp }}/artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+  recover:
+    name: Recover the original tested artifact
+    needs: detect
+    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.release == 'true' && needs.detect.outputs.recover == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Cross-run artifact download.
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      # Download the exact artifact produced by the original push-triggered run.
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.detect.outputs.tag }}
+          path: ${{ runner.temp }}/artifacts
+          run-id: ${{ needs.detect.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      # Verify the SHA256SUMS binding and registry integrity; restore the exact
+      # .tgz if the artifact only carries the checksums. Never repack.
+      - name: Verify and restore the tested tarball
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_SHA: ${{ needs.detect.outputs.sha }}
+          ARTIFACT_DIR: ${{ runner.temp }}/artifacts
+          VERSION: ${{ needs.detect.outputs.version }}
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: node scripts/release/publish.mjs restore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.detect.outputs.tag }}-verified
+          path: ${{ runner.temp }}/artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-npm:
+    name: Publish to npm with OIDC
+    needs: [detect, build, recover]
+    # Exactly one of build/recover produces the artifact; the other is skipped.
+    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.release == 'true' && (needs.build.result == 'success' || needs.recover.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Fixed trusted scripts from main; a dispatch ref can never supply code.
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      # Node 24 ships npm >= 11.5.1; no registry-url token placeholder.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Self-check npm >= 11.5.1 for Trusted Publishing
+        run: node scripts/release/check-npm.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.detect.outputs.recover == 'true' && format('release-{0}-verified', needs.detect.outputs.tag) || format('release-{0}', needs.detect.outputs.tag) }}
+          path: ${{ runner.temp }}/artifacts
+      # No npm ci: the OIDC job only needs the trusted scripts and the .tgz.
+      - name: Publish the tested tarball
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_SHA: ${{ needs.detect.outputs.sha }}
+          ARTIFACT_DIR: ${{ runner.temp }}/artifacts
+          VERSION: ${{ needs.detect.outputs.version }}
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: node scripts/release/publish.mjs npm
+
+  publish-github:
+    name: Create the GitHub Release
+    needs: [detect, build, recover, publish-npm]
+    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.release == 'true' && needs.publish-npm.result == 'success' && (needs.build.result == 'success' || needs.recover.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.detect.outputs.recover == 'true' && format('release-{0}-verified', needs.detect.outputs.tag) || format('release-{0}', needs.detect.outputs.tag) }}
+          path: ${{ runner.temp }}/artifacts
+      - name: Create or verify the GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_SHA: ${{ needs.detect.outputs.sha }}
+          ARTIFACT_DIR: ${{ runner.temp }}/artifacts
+          VERSION: ${{ needs.detect.outputs.version }}
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: node scripts/release/publish.mjs github

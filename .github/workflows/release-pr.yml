@@ -1,0 +1,61 @@
+name: Prepare Release
+
+# Contract with validate-pr.mjs: GET actions/runs/{id}.display_title must be
+# exactly "Prepare Release 1.0.0" only for a maintainer's first-stable dispatch.
+# Every other run (push or ordinary dispatch) is "Prepare Release", so a normal
+# dispatch cannot be presented as the first-stable authorization.
+run-name: ${{ inputs.first_stable_release == true && 'Prepare Release 1.0.0' || 'Prepare Release' }}
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      first_stable_release:
+        description: 'First stable release (1.0.0); maintainer only'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare release PR
+    # Only trusted main events may write: push is always main, and a manual
+    # dispatch is only meaningful when it is on main (permission-checked too).
+    if: ${{ github.event_name == 'push' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    steps:
+      # GITHUB_SHA is both this run's head_sha and the release PR's base SHA.
+      # Pin the checkout to that exact SHA so checkout, plan and commit agree.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      # No npm ci: nothing from the repository is installed or executed here.
+      - name: Compute or update the release PR
+        env:
+          # Read-only computation uses the workflow token (which can read
+          # actions/runs); RELEASE_TOKEN is only ever used for writes.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TOKEN: ${{ secrets.RELEASE_PAT }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          FIRST_STABLE_RELEASE: ${{ inputs.first_stable_release == true && 'true' || 'false' }}
+          AUTOMERGE_RELEASE: 'true'
+        run: node scripts/release/prepare-release.mjs
