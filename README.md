@@ -39,7 +39,7 @@ flowchart LR
 ## Contents
 
 - [Overview](#overview)
-- [Install locally](#install-locally)
+- [Install](#install)
 - [Quick start with the CLI](#quick-start-with-the-cli)
 - [Lite and full Web WASM](#lite-and-full-web-wasm)
 - [Targets and options](#targets-and-options)
@@ -52,23 +52,16 @@ flowchart LR
 - [Development and verification](#development-and-verification)
 - [Provenance and license](#provenance-and-license)
 
-## Install locally
+## Install
 
-This is a private development package. Build and pack it from this checkout with Node.js and npm.
-
-```sh
-npm ci
-npm pack
-```
-
-Install the tarball in a consumer project next to the official peer dependency.
+Install the renderer and its peer dependency. The Node.js example below also uses `canvas`.
 
 ```sh
-npm install ag-psd@34.2.6 /path/to/ag-psd-renderer-0.1.0.tgz
+npm install ag-psd-renderer ag-psd@34.2.6
 npm install canvas  # Node.js PNG pixel processing, scaling and raw fallback
 ```
 
-The renderer uses the public exports of `ag-psd`; it needs no fork or decoder patch. Applications that only read PSDs can install just `ag-psd`. The tarball contains JavaScript, type declarations, documentation and attribution. Supply your own PhotoCraft executable or WASM module and any required fonts.
+Supply your own PhotoCraft executable or WASM module and any required fonts. The npm package includes JavaScript, type declarations, documentation and attribution. Applications that only read PSDs can install just `ag-psd`.
 
 ## Quick start with the CLI
 
@@ -93,7 +86,7 @@ await writeFile('after.png', after.data);
 await writeFile('title.png', preview.data);
 ```
 
-The [runnable CLI example](examples/render-photocraft.mjs) creates its own PSD. Run `node examples/render-photocraft.mjs` after building. It writes the original, edited, isolated and scaled previews to `results/photocraft-example/`.
+If you have a source checkout, run `node examples/render-photocraft.mjs` after building. The example creates its own PSD and writes the original, edited, isolated and scaled previews to `results/photocraft-example/`.
 
 Set `executablePath`, or put `photocraft-cli` on `PATH`. An optional `tempDirectory` selects an existing parent directory. Each CLI step creates a separate temporary directory, writes a PSD snapshot, runs `info --detail` for text geometry or `convert` for PNG or uncompressed pixel output, and removes the directory on success or failure. Creating the renderer starts no process.
 

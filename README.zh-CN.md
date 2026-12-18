@@ -41,7 +41,7 @@ flowchart LR
 ## 目录
 
 - [概览](#概览)
-- [本地安装](#本地安装)
+- [安装](#安装)
 - [通过 CLI 快速上手](#通过-cli-快速上手)
 - [Lite 与完整 Web WASM](#lite-与完整-web-wasm)
 - [渲染目标与选项](#渲染目标与选项)
@@ -54,23 +54,16 @@ flowchart LR
 - [开发与验证](#开发与验证)
 - [来源与许可](#来源与许可)
 
-## 本地安装
+## 安装
 
-这是一个私有开发包。在本检出目录中使用 Node.js 和 npm 构建并打包。
-
-```sh
-npm ci
-npm pack
-```
-
-在消费方项目中，将 tarball 与官方 peer 依赖一起安装。
+安装渲染器及其 peer 依赖。下面的 Node.js 示例还需要安装 `canvas`。
 
 ```sh
-npm install ag-psd@34.2.6 /path/to/ag-psd-renderer-0.1.0.tgz
+npm install ag-psd-renderer ag-psd@34.2.6
 npm install canvas  # Node.js 下的 PNG 像素处理、缩放与 raw 回退
 ```
 
-渲染器只使用 `ag-psd` 的公开导出，无需 fork 或解码器补丁。只读取 PSD 的应用只需安装 `ag-psd`。tarball 包含 JavaScript、类型声明、文档与归属说明。请自行提供 PhotoCraft 可执行文件或 WASM 模块以及所需的字体。
+请自行提供 PhotoCraft 可执行文件或 WASM 模块以及所需的字体。npm 包包含 JavaScript、类型声明、文档与归属说明。只读取 PSD 的应用只需安装 `ag-psd`。
 
 ## 通过 CLI 快速上手
 
@@ -95,7 +88,7 @@ await writeFile('after.png', after.data);
 await writeFile('title.png', preview.data);
 ```
 
-[可运行的 CLI 示例](examples/render-photocraft.mjs)会自行创建 PSD。构建后运行 `node examples/render-photocraft.mjs`，它会把原始、编辑后、隔离以及缩放的预览图写入 `results/photocraft-example/`。
+如果你有源码，可以在构建后运行 `node examples/render-photocraft.mjs`。示例会自行创建 PSD，并把原始、编辑后、隔离以及缩放的预览图写入 `results/photocraft-example/`。
 
 设置 `executablePath`，或将 `photocraft-cli` 放入 `PATH`。可选的 `tempDirectory` 用于指定一个已存在的父目录。每个 CLI 步骤都会单独创建一个临时目录，写入 PSD 快照，运行 `info --detail` 获取文本几何信息，或运行 `convert` 输出 PNG / 未压缩像素，并在成功或失败后删除该目录。创建渲染器时不会启动任何进程。
 
