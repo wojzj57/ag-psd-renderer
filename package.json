@@ -1,0 +1,66 @@
+{
+  "name": "ag-psd-renderer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Render ag-psd documents, layers, masks and smart objects to PNG or raw RGBA with PhotoCraft CLI or WASM",
+  "license": "MIT",
+  "repository": "github:wojzj57/ag-psd-renderer",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "browser": {
+    "./dist/photocraft/nodePixels.js": false
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./cli": {
+      "types": "./dist/photocraft/cli.d.ts",
+      "default": "./dist/photocraft/cli.js"
+    },
+    "./wasm": {
+      "types": "./dist/wasm/index.d.ts",
+      "default": "./dist/wasm/index.js"
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "cli": ["dist/photocraft/cli.d.ts"],
+      "wasm": ["dist/wasm/index.d.ts"]
+    }
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "NOTICE.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "npm run typecheck && node --import tsx ./node_modules/mocha/bin/mocha.js --timeout 60000 \"test/*.spec.ts\"",
+    "test:package": "node test/package.mjs",
+    "test:wasm": "node test/photocraft-web/verify.mjs",
+    "test:browser": "node test/photocraft-web/browser.mjs",
+    "demo": "node test/photocraft-web/demo.mjs"
+  },
+  "peerDependencies": {
+    "ag-psd": "^34.2.6",
+    "canvas": "^3.1.0"
+  },
+  "peerDependenciesMeta": {
+    "canvas": { "optional": true }
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.20.0",
+    "ag-psd": "34.2.6",
+    "canvas": "^3.1.0",
+    "esbuild": "^0.27.0",
+    "mocha": "^11.8.0",
+    "playwright": "^1.55.0",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3"
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+results/
+*.tgz
+*.wasm
+*.exe
+*.ttf
+*.otf
+*.ttc
+*.woff*
